@@ -56,6 +56,9 @@ def test_ingest_menghasilkan_insiden_terkelompok(klien, insiden):
         assert e["t_window_end"] and e["t_diterima"] and e["t_klasifikasi"]
         if e["status"] == "blokir_otomatis":
             assert e["t_mitigasi"] and e["dimitigasi"]
+            assert e["status_router"] == "dry_run"
+            assert e["jenis_latensi_mitigasi"] == "otomatis"
+            assert e["t_percobaan_mitigasi"]
 
 
 @butuh_model
@@ -142,6 +145,7 @@ def test_setujui_dan_tolak(klien, insiden, monkeypatch):
     hasil = r.json()
     assert hasil["status"] == "disetujui" and hasil["dimitigasi"]
     assert hasil["t_mitigasi"] and hasil["latensi_detik"]["mitigasi"] is not None
+    assert hasil["jenis_latensi_mitigasi"] == "persetujuan_dan_penerapan"
     terblokir = {d["ip"] for d in klien.get("/api/terblokir").json()["data"]}
     assert set(a["ip_kandidat"]) <= terblokir
 

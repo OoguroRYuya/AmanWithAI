@@ -100,8 +100,17 @@ export interface Insiden {
   t_window_end: string | null;
   t_diterima: string | null;
   t_klasifikasi: string | null;
+  t_percobaan_mitigasi?: string | null;
   t_mitigasi: string | null;
-  latensi_detik: { deteksi: number | null; mitigasi: number | null };
+  /** Hasil verifikasi router, terpisah dari keputusan backend */
+  status_router?: "terverifikasi" | "belum_terverifikasi" | "dry_run" | null;
+  jenis_latensi_mitigasi?: "otomatis" | "persetujuan_dan_penerapan" | null;
+  /** Semua latensi dihitung sejak akhir jendela NetFlow 60 detik */
+  latensi_detik: {
+    deteksi: number | null;
+    percobaan_mitigasi?: number | null;
+    mitigasi: number | null;
+  };
 }
 
 export interface Terblokir {

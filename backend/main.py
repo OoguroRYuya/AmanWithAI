@@ -209,6 +209,80 @@ def _arsipkan(berkas, entri):
         log.error(f"Arsip {berkas} gagal ditulis: {e}")
 
 
+def _status_router(ip_blokir):
+    """
+    Status penerapan blokir di router untuk satu insiden, dipisahkan dari
+    keputusan backend. `mitigator.terblokir` hanya berisi IP yang sudah
+    terbaca aktif di BLOKIR_NDR setelah commit (butir 27), sehingga status
+    ini berasal dari hasil verifikasi router, bukan dari keputusan model.
+    """
+    if not ip_blokir or not mitigator:
+        return None
+    if not set(ip_blokir) <= set(mitigator.terblokir):
+        return "belum_terverifikasi"
+    return "dry_run" if cfg.DRY_RUN else "terverifikasi"
+
+
+def _tandai_mitigasi(e, t, t_window_end):
+    """
+    Menetapkan `dimitigasi` dari status router. Waktu mitigasi (t_mitigasi
+    dan latensi_detik.mitigasi) adalah saat pertama seluruh IP insiden
+    terverifikasi aktif di router, dihitung sejak akhir jendela NetFlow.
+    Mengembalikan True bila insiden baru saja berubah menjadi dimitigasi.
+    """
+    if e.get("dimitigasi") and e.get("t_mitigasi"):
+        # Blokir yang sudah pernah terverifikasi tidak dibatalkan oleh
+        # kedaluwarsa atau pemrosesan ulang flow terlambat
+        return False
+    e["status_router"] = _status_router(e.get("ip_blokir"))
+    e["dimitigasi"] = e["status_router"] in ("terverifikasi", "dry_run")
+    if e["dimitigasi"] and not e.get("t_mitigasi"):
+        e["t_mitigasi"] = _iso(t)
+        e["latensi_detik"]["mitigasi"] = _selisih_detik(t, t_window_end)
+        e["jenis_latensi_mitigasi"] = "otomatis"
+        return True
+    return False
+
+
+async def _rekonsiliasi_mitigasi():
+    """
+    Insiden blokir otomatis yang percobaan blokirnya gagal verifikasi
+    diperiksa ulang setiap kali daftar blokir router berubah. Bila seluruh
+    IP-nya kini aktif (mis. terblokir lewat pengiriman ulang pada jendela
+    berikutnya), insiden ditandai dimitigasi dengan waktu verifikasi itu.
+    """
+    if not mitigator:
+        return
+    t = _sekarang()
+    for e in list(riwayat_deteksi):
+        if (e.get("status") == kp.BLOKIR_OTOMATIS and not e.get("dimitigasi")
+                and e.get("t_percobaan_mitigasi") and e.get("t_window_end")):
+            if _tandai_mitigasi(e, t, datetime.fromisoformat(e["t_window_end"])):
+                _audit("mitigasi_terverifikasi_ulang", "otomatis", insiden=e["id"],
+                       ip=e["ip_blokir"], latensi_detik=e["latensi_detik"]["mitigasi"])
+                _arsipkan(cfg.BERKAS_ARSIP_RIWAYAT, e)
+                await _siarkan_insiden(e)
+
+
+def _id_awal_dari_arsip(berkas):
+    """
+    Id insiden dilanjutkan dari id terbesar di arsip riwayat, sehingga id
+    tidak dimulai lagi dari 1 setelah backend dijalankan ulang dan dua
+    insiden berbeda di arsip tidak pernah berbagi id.
+    """
+    maks = 0
+    try:
+        with open(berkas, encoding="utf-8") as f:
+            for baris in f:
+                try:
+                    maks = max(maks, int(json.loads(baris).get("id") or 0))
+                except (ValueError, TypeError, AttributeError):
+                    continue
+    except OSError:
+        pass
+    return maks + 1
+
+
 def _catat(entri):
     """Menyimpan entri ke riwayat (terbaru di depan) dengan id monoton."""
     entri.setdefault("id", next(_penghitung_id))
@@ -411,9 +485,15 @@ async def _proses_window(hw, item, t_klasifikasi, w=None, baris=None, header=Non
             "t_window_end": _iso(t_window_end),
             "t_diterima": _iso(t_diterima),
             "t_klasifikasi": _iso(t_klasifikasi),
+            "t_percobaan_mitigasi": None,
             "t_mitigasi": None,
+            "status_router": None,
+            "jenis_latensi_mitigasi": None,
+            # Semua latensi dihitung sejak akhir jendela NetFlow 60 detik,
+            # bukan sejak paket serangan pertama
             "latensi_detik": {
                 "deteksi": _selisih_detik(t_klasifikasi, t_window_end),
+                "percobaan_mitigasi": None,
                 "mitigasi": None,
             },
         })
@@ -455,12 +535,14 @@ async def _proses_window(hw, item, t_klasifikasi, w=None, baris=None, header=Non
         t_mitigasi = _sekarang()
         for e in entri_list:
             if e["status"] == kp.BLOKIR_OTOMATIS:
-                e["dimitigasi"] = bool(diblokir) and set(e["ip_blokir"]) <= diblokir
-                # Insiden yang diperbarui oleh flow terlambat mempertahankan
-                # waktu mitigasi pertamanya
-                if not e.get("t_mitigasi"):
-                    e["t_mitigasi"] = _iso(t_mitigasi)
-                    e["latensi_detik"]["mitigasi"] = _selisih_detik(t_mitigasi, e["_t_window_end"])
+                # Waktu percobaan pertama dicatat terpisah dari waktu blokir
+                # terverifikasi: commit yang gagal verifikasi tidak boleh
+                # dihitung sebagai waktu pemblokiran
+                if not e.get("t_percobaan_mitigasi"):
+                    e["t_percobaan_mitigasi"] = _iso(t_mitigasi)
+                    e["latensi_detik"]["percobaan_mitigasi"] = _selisih_detik(
+                        t_mitigasi, e["_t_window_end"])
+                _tandai_mitigasi(e, t_mitigasi, e["_t_window_end"])
 
     for e in entri_list:
         del e["_t_window_end"]
@@ -471,6 +553,7 @@ async def _proses_window(hw, item, t_klasifikasi, w=None, baris=None, header=Non
         await _siarkan_insiden(e)
     if diblokir:
         await _siarkan_mitigasi("blokir", sorted(diblokir), "otomatis")
+        await _rekonsiliasi_mitigasi()
     else:
         await _siarkan_status()
 
@@ -544,7 +627,7 @@ async def pemutar_replay():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Memuat model dan menyiapkan modul mitigasi saat server dinyalakan."""
-    global model, label_kelas, mitigator, koneksi_ws
+    global model, label_kelas, mitigator, koneksi_ws, _penghitung_id
 
     try:
         import joblib
@@ -576,6 +659,9 @@ async def lifespan(app: FastAPI):
         berkas_status=cfg.DIR_STATUS / f"terblokir-{'dryrun' if cfg.DRY_RUN else 'router'}.json",
     )
     print(f"Modul mitigasi siap (router={cfg.ROUTER_HOST}, dry_run={cfg.DRY_RUN})")
+    id_awal = _id_awal_dari_arsip(cfg.BERKAS_ARSIP_RIWAYAT)
+    _penghitung_id = itertools.count(id_awal)
+    print(f"Id insiden berikutnya: {id_awal} (dilanjutkan dari arsip riwayat)")
     print(f"Sumber data: {cfg.SUMBER}, estimasi_paket_paksa={cfg.ESTIMASI_PAKET_PAKSA}")
 
     # Gagal tertutup: tanpa rahasia, sistem tidak boleh menyentuh router
@@ -1004,6 +1090,7 @@ async def blokir_manual(req: MitigasiRequest):
         "keterangan": f"Diblokir manual selama {req.durasi_menit} menit",
     })
     await _siarkan_mitigasi("blokir", [req.ip], "manual")
+    await _rekonsiliasi_mitigasi()
 
     return {"status": "berhasil", "ip": req.ip}
 
@@ -1065,8 +1152,12 @@ async def setujui(id_insiden: int,
     entri.update({
         "status": "disetujui",
         "dimitigasi": True,
+        "status_router": "dry_run" if cfg.DRY_RUN else "terverifikasi",
         "ip_blokir": diblokir,
         "t_mitigasi": _iso(t),
+        # Mencakup waktu menunggu keputusan admin; tidak disamakan dengan
+        # waktu pemblokiran otomatis (Tabel 4.18)
+        "jenis_latensi_mitigasi": "persetujuan_dan_penerapan",
     })
     terapkan_status(entri.get("saran"), "disetujui", durasi)
     # Latensi mitigasi di sini mencakup waktu tunggu keputusan admin

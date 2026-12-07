@@ -22,7 +22,9 @@ import sys
 from pathlib import Path
 
 KOLOM_INSIDEN = ["id", "waktu", "nama_file", "kelas", "kunci", "jumlah_flow", "confidence",
-                 "jumlah_sumber", "status", "dimitigasi", "deteksi_detik", "mitigasi_detik"]
+                 "jumlah_sumber", "status", "dimitigasi", "status_router",
+                 "jenis_latensi_mitigasi", "deteksi_detik", "percobaan_mitigasi_detik",
+                 "mitigasi_detik"]
 
 
 def baca(berkas):
@@ -75,6 +77,8 @@ def main():
         kolom = KOLOM_INSIDEN
         baris = [{**{k: e.get(k) for k in kolom},
                   "deteksi_detik": e.get("latensi_detik", {}).get("deteksi"),
+                  "percobaan_mitigasi_detik":
+                      e.get("latensi_detik", {}).get("percobaan_mitigasi"),
                   "mitigasi_detik": e.get("latensi_detik", {}).get("mitigasi")} for e in data]
 
     keluar = open(a.keluar, "w", newline="", encoding="utf-8") if a.keluar else sys.stdout
@@ -87,9 +91,13 @@ def main():
     print(f"\n{len(baris)} baris", file=sys.stderr)
     if not a.trafik:
         print("Latensi:", file=sys.stderr)
+        print("(semua latensi dihitung sejak akhir jendela NetFlow 60 detik)", file=sys.stderr)
         ringkas("deteksi", [b["deteksi_detik"] for b in baris])
-        ringkas("mitigasi (otomatis)", [b["mitigasi_detik"] for b in baris if b["status"] == "blokir_otomatis"])
-        ringkas("mitigasi (disetujui, termasuk tunggu admin)",
+        ringkas("pemblokiran otomatis (terverifikasi di router)",
+                [b["mitigasi_detik"] for b in baris if b["status"] == "blokir_otomatis"])
+        ringkas("percobaan blokir pertama (belum tentu terverifikasi)",
+                [b["percobaan_mitigasi_detik"] for b in baris if b["status"] == "blokir_otomatis"])
+        ringkas("persetujuan dan penerapan (termasuk tunggu admin)",
                 [b["mitigasi_detik"] for b in baris if b["status"] == "disetujui"])
 
 

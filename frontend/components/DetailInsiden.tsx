@@ -7,6 +7,14 @@ import type { Insiden } from "@/lib/tipe";
 
 import { LencanaKelas, LencanaStatus } from "./Lencana";
 
+// Status penerapan blokir di router (hasil verifikasi), terpisah dari
+// keputusan backend pada kolom status insiden
+const LABEL_ROUTER: Record<string, string> = {
+  terverifikasi: "Terverifikasi aktif",
+  belum_terverifikasi: "Belum terverifikasi",
+  dry_run: "Dry run (tidak dikirim)",
+};
+
 interface Props {
   insiden: Insiden;
   onTutup: () => void;
@@ -103,15 +111,27 @@ export default function DetailInsiden({ insiden: i, onTutup, onSetujui, onTolak 
         <h3>Narasi saran tindakan</h3>
         <div className="narasi">{i.saran?.narasi ?? "–"}</div>
 
-        <h3>Latensi</h3>
+        <h3>Latensi (sejak akhir jendela NetFlow 60 detik)</h3>
         <dl className="fakta">
           <div>
             <dt>Deteksi</dt>
             <dd className="mono">{fDetik(i.latensi_detik?.deteksi)}</dd>
           </div>
           <div>
-            <dt>Mitigasi</dt>
+            <dt>
+              {i.jenis_latensi_mitigasi === "persetujuan_dan_penerapan"
+                ? "Sampai persetujuan dan penerapan"
+                : "Pemblokiran otomatis terverifikasi"}
+            </dt>
             <dd className="mono">{fDetik(i.latensi_detik?.mitigasi)}</dd>
+          </div>
+          <div>
+            <dt>Status router</dt>
+            <dd className="mono">{LABEL_ROUTER[i.status_router ?? ""] ?? "–"}</dd>
+          </div>
+          <div>
+            <dt>Percobaan blokir pertama</dt>
+            <dd className="mono waktu">{fJam(i.t_percobaan_mitigasi ?? null, true)}</dd>
           </div>
           <div>
             <dt>Akhir jendela</dt>
@@ -126,7 +146,7 @@ export default function DetailInsiden({ insiden: i, onTutup, onSetujui, onTolak 
             <dd className="mono waktu">{fJam(i.t_klasifikasi, true)}</dd>
           </div>
           <div>
-            <dt>Dimitigasi</dt>
+            <dt>Terverifikasi di router</dt>
             <dd className="mono waktu">{fJam(i.t_mitigasi, true)}</dd>
           </div>
         </dl>
