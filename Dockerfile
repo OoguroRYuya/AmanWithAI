@@ -10,7 +10,7 @@ FROM alpine:3.20
 RUN apk add --no-cache \
         bash iproute2 iputils curl openssh-client \
         python3 iperf3 dropbear \
-        nmap nmap-scripting \
+        nmap \
         nfdump \
     && apk add --no-cache hping3 --repository=http://dl-cdn.alpinelinux.org/alpine/edge/testing
 
